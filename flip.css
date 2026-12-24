@@ -21,9 +21,10 @@
 
   .flip {
     --font-level: 8;
-    font-size: 1.8rem;
+    font-size: var(--tile-size, 1.8rem);
     color: var(--color, canvasText);
     width: 1.5ch;
+    flex: 0 0 1.5ch;
     height: 1lh;
     line-height: 1.2;
     display: inline-block;
@@ -160,7 +161,7 @@
     font-family: 'SF Pro Text', 'SF Pro Icons', 'AOS Icons', 'Helvetica Neue',
       Helvetica, Arial, sans-serif, system-ui;
     background: light-dark(#fff, #000);
-    overflow: hidden;
+    overflow: auto;
   }
 
   body::before {

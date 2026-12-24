@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Board settings checks</title>
+<link rel="stylesheet" href="../flip.css">
+<link rel="stylesheet" href="../board_settings.css">
+<body>
+<pre id="results">Running…</pre>
+<script type="module">
+import { createFlipBoard } from '../flip.js'
+import { createBoardSettings } from '../board_settings.js'
+import gsap from '../vendor/gsap/index.js'
+
+const keys = ['flip-board:settings:test-settings', 'flip-board:settings:test-secondary']
+const checks = []
+const cleanups = []
+const originals = keys.map(key => localStorage.getItem(key))
+function assert(condition, message) { if (!condition) throw new Error(message) }
+function check(name, run) { run(); checks.push(`PASS: ${name}`) }
+function mount(id = 'test-settings', options = {}) {
+  const host = document.createElement('div')
+  host.className = 'board'
+  host.id = id
+  document.body.appendChild(host)
+  const board = createFlipBoard({ boardSelector: `#${id}`, columns: 2, sound: false, ...options })
+  board.renderLines([{ text: 'ab' }])
+  const panel = createBoardSettings(board, { id, pageTheme: false })
+  const form = panel.element.querySelector('form')
+  const destroy = () => { panel.destroy(); board.destroy(); host.remove() }
+  cleanups.push(destroy)
+  return { host, board, panel, form, destroy }
+}
+function change(form, key, value) {
+  if (key === 'sound') form.elements[key].checked = value
+  else form.elements[key].value = value
+  form.elements[key].dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+try {
+  keys.forEach(key => localStorage.removeItem(key))
+  let current = mount()
+  check('defaults apply and sound test is disabled when muted', () => {
+    assert(current.board.config.tileSize === 28.8, 'default tile size')
+    assert(current.panel.element.querySelector('.settings-test').disabled, 'muted test disabled')
+  })
+  check('appearance updates live while retaining the same tiles', () => {
+    const tiles = [...current.host.querySelectorAll('.flip')]
+    change(current.form, 'theme', 'light')
+    change(current.form, 'tileSize', 36)
+    change(current.form, 'perspective', 2)
+    assert(current.host.dataset.theme === 'light', 'light board')
+    assert(current.host.style.getPropertyValue('--tile-size') === '36px', 'size applied')
+    assert(current.host.style.getPropertyValue('--perspective') === '2', 'perspective applied')
+    assert(tiles.every((tile, index) => tile === current.host.querySelectorAll('.flip')[index]), 'tiles reused')
+    assert(document.documentElement.dataset.theme === 'dark', 'pageTheme false respected')
+  })
+  check('preferences are restored by a new controller', () => {
+    current.destroy()
+    current = mount()
+    assert(current.form.elements.theme.value === 'light', 'theme restored')
+    assert(current.form.elements.tileSize.value === '36', 'size restored')
+    assert(current.form.elements.perspective.value === '2', 'perspective restored')
+  })
+  check('separate boards retain independent preferences and styling', () => {
+    const other = mount('test-secondary', { perspective: 1.2 })
+    change(other.form, 'perspective', 3)
+    assert(current.board.config.perspective === 2 && other.board.config.perspective === 3, 'perspectives independent')
+    assert(current.host.dataset.theme === 'light' && other.host.dataset.theme === 'dark', 'themes independent')
+    other.destroy()
+  })
+  check('sound switch enables and disables the test action', () => {
+    change(current.form, 'sound', true)
+    assert(current.board.config.sound && !current.panel.element.querySelector('.settings-test').disabled, 'enabled')
+    change(current.form, 'sound', false)
+    assert(!current.board.config.sound && current.panel.element.querySelector('.settings-test').disabled, 'disabled')
+  })
+  check('reset removes only the current board preferences', () => {
+    current.panel.element.querySelector('.settings-reset').click()
+    assert(localStorage.getItem(keys[0]) === null, 'current key cleared')
+    assert(localStorage.getItem(keys[1]) !== null, 'other key retained')
+    assert(current.board.config.theme === 'dark' && current.board.config.tileSize === 28.8, 'appearance defaults restored')
+    assert(!current.board.config.sound, 'sound default restored')
+  })
+  check('invalid saved fields fall back individually', () => {
+    current.destroy()
+    localStorage.setItem(keys[0], JSON.stringify({ version: 1, settings: { theme: 'light', tileSize: 999, perspective: '2', sound: 'false' } }))
+    current = mount()
+    assert(current.board.config.theme === 'light', 'valid field preserved')
+    assert(current.board.config.tileSize === 28.8 && current.board.config.perspective === 1 && !current.board.config.sound, 'invalid fields ignored')
+  })
+  check('malformed and outdated preferences safely use defaults', () => {
+    for (const value of ['{broken', JSON.stringify({ version: 0, settings: { theme: 'light' } })]) {
+      current.destroy()
+      localStorage.setItem(keys[0], value)
+      current = mount()
+      assert(current.board.config.theme === 'dark', 'default theme')
+    }
+  })
+  check('unavailable storage still allows changes and reset', () => {
+    current.destroy()
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'localStorage')
+    try {
+      Object.defineProperty(window, 'localStorage', { configurable: true, get() { throw new DOMException('Blocked', 'SecurityError') } })
+      current = mount()
+      change(current.form, 'tileSize', 40)
+      assert(current.board.config.tileSize === 40, 'session change applied')
+      assert(current.panel.element.querySelector('.settings-storage').textContent.includes('unavailable'), 'storage status visible')
+      current.panel.element.querySelector('.settings-reset').click()
+      assert(current.board.config.tileSize === 28.8, 'reset works without storage')
+    } finally {
+      Object.defineProperty(window, 'localStorage', descriptor)
+    }
+  })
+  check('dialog opens with initial focus and wraps keyboard navigation', () => {
+    const open = current.panel.element.querySelector('.settings-open')
+    open.click()
+    assert(current.panel.element.querySelector('dialog').open, 'dialog opened')
+    assert(document.activeElement.classList.contains('settings-close'), 'initial focus inside panel')
+    const dialog = current.panel.element.querySelector('dialog')
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }))
+    assert(document.activeElement.classList.contains('settings-reset'), 'reverse tab wraps to last control')
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+    assert(document.activeElement.classList.contains('settings-close'), 'tab wraps to first control')
+    current.panel.element.querySelector('.settings-close').click()
+  })
+  document.documentElement.dataset.testStatus = 'passed'
+} catch (error) {
+  checks.push(`FAIL: ${error.stack}`)
+  document.documentElement.dataset.testStatus = 'failed'
+  console.error(error)
+} finally {
+  cleanups.reverse().forEach(cleanup => cleanup())
+  keys.forEach((key, index) => originals[index] === null ? localStorage.removeItem(key) : localStorage.setItem(key, originals[index]))
+  gsap.ticker.sleep()
+  document.querySelector('#results').textContent = checks.join('\n')
+}
+</script>
+</body>
+</html>

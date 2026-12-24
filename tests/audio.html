@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Flip audio checks</title>
+<body>
+<pre id="results">Running…</pre>
+<div class="board"></div>
+<script type="module">
+// Count mechanical sample starts without producing sound or requiring a gesture.
+const originalContext = window.AudioContext
+let ticks = 0
+let context
+const param = () => ({ value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {} })
+const node = () => ({ connect() {}, disconnect() {}, start() {}, stop() {} })
+window.AudioContext = class {
+  constructor() { context = this }
+  state = 'running'
+  currentTime = 0
+  sampleRate = 48000
+  destination = {}
+  async resume() { this.state = 'running' }
+  createDynamicsCompressor() { return { ...node(), threshold: param(), ratio: param() } }
+  createGain() { return { ...node(), gain: param() } }
+  createOscillator() { throw new Error('Flap sound should not use a pitched oscillator') }
+  createBuffer(channels, length) { const samples = new Float32Array(length); return { getChannelData() { return samples } } }
+  createBufferSource() { return { ...node(), start() { ticks++ } } }
+  createBiquadFilter() { return { ...node(), frequency: param(), Q: param() } }
+}
+
+const checks = []
+function assert(condition, message) { if (!condition) throw new Error(message) }
+function check(name, run) { run(); checks.push(`PASS: ${name}`) }
+const { createFlipBoard } = await import('../flip.js')
+const { initAudio } = await import('../flip_sound.js')
+const { default: gsap } = await import('../vendor/gsap/index.js')
+let board
+try {
+  await initAudio()
+  context.state = 'interrupted'
+  await initAudio()
+  assert(context.state === 'running', 'interrupted context resumed')
+  checks.push('PASS: audio resumes after an interruption')
+  context.state = 'suspended'
+  const resume = context.resume
+  context.resume = async () => {}
+  let blocked = false
+  try { await initAudio() } catch { blocked = true }
+  assert(blocked, 'blocked audio cannot report successful startup')
+  context.resume = resume
+  await initAudio()
+  assert(context.state === 'running', 'failed startup can be retried')
+  checks.push('PASS: blocked startup is reported and a later attempt can retry')
+  board = createFlipBoard({ columns: 1, characters: 'abcdefghijklmnopqrstuvwxyz', sound: true })
+  const line = board.addLine({ text: 'z' })
+  const slot = line.flips[0]
+  check('flap phases and contact sound share the same 80 ms clock', () => {
+    slot.tween.pause()
+    slot.tween.time(0.04)
+    assert(ticks === 0, 'no impact halfway through the first flap')
+    assert(gsap.getProperty(slot.panels[2], 'rotateX') === -180, 'outgoing top folded first')
+    assert(gsap.getProperty(slot.panels[1], 'rotateX') === 180, 'incoming bottom starts after midpoint')
+    slot.tween.time(0.079)
+    assert(ticks === 0, 'no impact before landing')
+    slot.tween.time(0.08)
+    assert(ticks === 1 && slot.panels[2].textContent === 'a', 'first click at the first settled character')
+    slot.tween.time(0.12)
+    assert(ticks === 1, 'no duplicate click between landings')
+    slot.tween.time(0.16)
+    assert(ticks === 2 && slot.panels[2].textContent === 'b', 'second click at the second settled character')
+  })
+  check('one click per completed transition, without a 12-click cap', () => {
+    slot.tween.progress(1)
+    assert(ticks === 26, `expected 26 clicks, received ${ticks}`)
+  })
+  check('unchanged text is silent', () => {
+    board.renderLines([{ text: 'z' }])
+    assert(ticks === 26 && !slot.tween, 'no extra sound or animation')
+  })
+  check('replay clicks through the full alphabet', () => {
+    const before = ticks
+    board.replay()
+    slot.tween.progress(1)
+    assert(ticks - before === 27, 'one click per replay transition')
+  })
+  check('mute is immediate and re-enabling sound does not catch up', () => {
+    const before = ticks
+    board.setSound(false)
+    board.renderLines([{ text: 'a' }])
+    slot.tween.progress(1)
+    assert(ticks === before, 'muted movement silent')
+    board.setSound(true)
+    board.renderLines([{ text: 'b' }])
+    slot.tween.progress(1)
+    assert(ticks === before + 1, 'only new movement clicks')
+  })
+  check('interrupted flips have no old scheduled clicks', () => {
+    const before = ticks
+    board.renderLines([{ text: 'd' }])
+    slot.tween.progress(0.6)
+    assert(ticks === before + 1, 'one completed step from b to c')
+    const oldMotion = slot.motion
+    board.renderLines([{ text: 'z' }])
+    assert(gsap.getTweensOf(oldMotion).length === 0, 'old animation removed')
+    slot.tween.progress(1)
+    assert(ticks === before + 24, 'one step to c followed by 23 steps to z')
+  })
+  check('clear during movement removes the source of future clicks', () => {
+    board.replay()
+    const motion = slot.motion
+    board.clear()
+    assert(gsap.getTweensOf(motion).length === 0, 'animation stopped')
+  })
+  const before = ticks
+  await new Promise(resolve => setTimeout(resolve, 150))
+  assert(ticks === before, 'no delayed sound after clear')
+  checks.push('PASS: no delayed clicks after clear')
+  // Simulate main-thread/audio startup work between the last tick and an update.
+  const idleStart = performance.now()
+  while (performance.now() - idleStart < 180) { /* deliberately hold the clock */ }
+  const fresh = board.addLine({ text: 'c', characters: 'abc' })
+  const beforeFirstFrame = ticks
+  await new Promise(requestAnimationFrame)
+  assert(fresh.flips[0].tween && fresh.flips[0].tween.time() < 0.08, 'first frame starts near zero, not at stale root time')
+  assert(ticks === beforeFirstFrame, 'first frame cannot bunch old impacts together')
+  checks.push('PASS: startup after a stale animation clock does not skip flaps or bunch clicks')
+  document.documentElement.dataset.testStatus = 'passed'
+} catch (error) {
+  checks.push(`FAIL: ${error.stack}`)
+  document.documentElement.dataset.testStatus = 'failed'
+  console.error(error)
+} finally {
+  board?.destroy()
+  gsap.ticker.sleep()
+  window.AudioContext = originalContext
+  document.querySelector('#results').textContent = checks.join('\n')
+}
+</script>
+</body>
+</html>

@@ -1,114 +1,116 @@
 let audioCtx = null
 let audioEnabled = false
+let output = null
+let flapBuffers = []
 
-export function initAudio() {
-    if (!audioCtx) {
+export async function initAudio() {
+    if (!audioCtx || audioCtx.state === 'closed') {
+        audioEnabled = false
+        flapBuffers = []
         audioCtx = new (window.AudioContext || window.webkitAudioContext)()
+        // Many tiles can land together. Limit their combined output.
+        output = audioCtx.createDynamicsCompressor()
+        output.threshold.value = -18
+        output.ratio.value = 8
+        output.connect(audioCtx.destination)
     }
 
-    if (audioCtx.state === 'suspended') {
-        audioCtx.resume()
+    if (audioCtx.state !== 'running') {
+        let timeout
+        try {
+            await Promise.race([
+                audioCtx.resume(),
+                new Promise((_, reject) => {
+                    timeout = window.setTimeout(() => reject(new Error('Audio startup was blocked')), 2000)
+                }),
+            ])
+        } finally {
+            window.clearTimeout(timeout)
+        }
     }
 
+    if (audioCtx.state !== 'running') throw new Error('Audio is not running')
     audioEnabled = true
-    console.log('[audio] initialized')
 }
 
 export function isAudioReady() {
-    return !!audioCtx && audioEnabled
+    return !!audioCtx && audioEnabled && audioCtx.state === 'running'
 }
 
-export function playFlipTick({
-    volume = 0.03,
-    duration = 0.025,
-    frequency = 1400,
-    noiseAmount = 0.6,
-} = {}) {
-    if (!audioEnabled || !audioCtx) return
+// A dry impact, a small hollow body resonance, and a quieter latch rebound.
+// Cache variations so a whole board does not allocate noise buffers per frame.
+function makeFlapBuffer() {
+    const duration = 0.045
+    const buffer = audioCtx.createBuffer(1, Math.ceil(audioCtx.sampleRate * duration), audioCtx.sampleRate)
+    const samples = buffer.getChannelData(0)
+    const bodyFrequency = 200 + Math.random() * 70
+    let previousNoise = 0
+    let filtered = 0
+    let peak = 0
+    for (let i = 0; i < samples.length; i++) {
+        const t = i / audioCtx.sampleRate
+        const noise = Math.random() * 2 - 1
+        const attack = (noise - 0.75 * previousNoise) * Math.exp(-t / 0.0015)
+        const body = Math.sin(2 * Math.PI * bodyFrequency * t) * Math.exp(-t / 0.009)
+        const shell = Math.sin(2 * Math.PI * 680 * t) * Math.exp(-t / 0.004)
+        const rebound = t >= 0.007 ? noise * Math.exp(-(t - 0.007) / 0.0018) : 0
+        filtered = 0.55 * (attack + body * 0.45 + shell * 0.18 + rebound * 0.28) + 0.45 * filtered
+        samples[i] = filtered
+        peak = Math.max(peak, Math.abs(filtered))
+        previousNoise = noise
+    }
+    for (let i = 0; i < samples.length; i++) samples[i] *= 0.9 / Math.max(peak, 0.001)
+    return buffer
+}
 
-    const now = audioCtx.currentTime
+export function playFlipTick({ volume = 0.07 } = {}) {
+    if (!isAudioReady()) return
+    if (!flapBuffers.length) flapBuffers = Array.from({ length: 6 }, makeFlapBuffer)
 
+    const source = audioCtx.createBufferSource()
+    source.buffer = flapBuffers[Math.floor(Math.random() * flapBuffers.length)]
     const gain = audioCtx.createGain()
-    gain.gain.setValueAtTime(volume, now)
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration)
-
-    const osc = audioCtx.createOscillator()
-    osc.type = 'square'
-    osc.frequency.setValueAtTime(frequency, now)
-    osc.frequency.exponentialRampToValueAtTime(frequency * 0.7, now + duration)
-
-    const noiseBuffer = audioCtx.createBuffer(
-        1,
-        Math.floor(audioCtx.sampleRate * duration),
-        audioCtx.sampleRate
-    )
-    const data = noiseBuffer.getChannelData(0)
-
-    for (let i = 0; i < data.length; i++) {
-        data[i] = (Math.random() * 2 - 1) * noiseAmount
+    gain.gain.value = volume
+    source.connect(gain)
+    gain.connect(output)
+    source.onended = () => {
+        source.disconnect()
+        gain.disconnect()
     }
-
-    const noise = audioCtx.createBufferSource()
-    noise.buffer = noiseBuffer
-
-    const noiseFilter = audioCtx.createBiquadFilter()
-    noiseFilter.type = 'bandpass'
-    noiseFilter.frequency.setValueAtTime(1800, now)
-    noiseFilter.Q.setValueAtTime(0.8, now)
-
-    osc.connect(gain)
-    noise.connect(noiseFilter)
-    noiseFilter.connect(gain)
-    gain.connect(audioCtx.destination)
-
-    osc.start(now)
-    osc.stop(now + duration)
-
-    noise.start(now)
-    noise.stop(now + duration)
-}
-
-export function playFlipBurst(steps = 1, startDelay = 0) {
-    if (!audioEnabled || !audioCtx) return
-
-    const spacing = 0.035
-
-    for (let i = 0; i < steps; i++) {
-        window.setTimeout(() => {
-            playFlipTick({
-                volume: 0.018 + Math.random() * 0.015,
-                frequency: 1100 + Math.random() * 700,
-                duration: 0.015 + Math.random() * 0.01,
-                noiseAmount: 0.5 + Math.random() * 0.3,
-            })
-        }, (startDelay + i * spacing) * 1000)
-    }
+    source.start(audioCtx.currentTime)
 }
 
 export function bindAudioUnlock() {
-    const unlock = () => {
-        initAudio()
-        window.removeEventListener('click', unlock)
-        window.removeEventListener('keydown', unlock)
-        window.removeEventListener('touchstart', unlock)
+    let pending = false
+    const unlock = async () => {
+        if (pending) return
+        pending = true
+        try {
+            await initAudio()
+            window.removeEventListener('click', unlock)
+            window.removeEventListener('keydown', unlock)
+            window.removeEventListener('touchstart', unlock)
+        } catch {
+            // A later gesture can retry after a browser/device interruption.
+        } finally {
+            pending = false
+        }
     }
 
-    window.addEventListener('click', unlock, { once: true })
-    window.addEventListener('keydown', unlock, { once: true })
-    window.addEventListener('touchstart', unlock, { once: true })
+    window.addEventListener('click', unlock)
+    window.addEventListener('keydown', unlock)
+    window.addEventListener('touchstart', unlock)
 }
 
-export function testFlipSound() {
-    initAudio()
+export async function testFlipSound(shouldPlay = () => true) {
+    await initAudio()
 
     for (let i = 0; i < 8; i++) {
         window.setTimeout(() => {
+            if (!shouldPlay()) return
             playFlipTick({
-                volume: 0.08,
-                duration: 0.04,
-                frequency: 900 + i * 60,
-                noiseAmount: 0.8,
+                volume: 0.07,
             })
-        }, i * 45)
+        }, i * 80)
     }
 }

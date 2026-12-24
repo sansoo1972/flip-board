@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Weather Board</title>
   <link rel="stylesheet" href="./flip.css" />
+  <link rel="stylesheet" href="./board_settings.css" />
 </head>
 <body>
   <div class="board"></div>
 
   <script type="module">
     import { createFlipBoard } from './flip.js'
+    import { createBoardSettings } from './board_settings.js'
 
     const board = createFlipBoard({
       boardSelector: '.board',
@@ -19,6 +21,8 @@
       perspective: 1,
       sound: true,
     })
+
+    createBoardSettings(board, { id: 'weather' })
 
     function getWeatherCodeLabel(code) {
       const map = {
@@ -131,7 +135,7 @@
       const condition = fit(getWeatherCodeLabel(code), 20)
 
       board.renderLines([
-        { text: cityLabel, color: 'hsl(0,0%,90%)' },
+        { text: cityLabel },
         { text: `${currentTemp}f now`, color: getWeatherColor(code, high) },
         { text: `feels ${feelsLike}f`, alignment: 'right' },
         { text: `hi ${high} low ${low}` },

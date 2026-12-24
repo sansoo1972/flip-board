@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Flip-board lifecycle checks</title>
+<link rel="stylesheet" href="../flip.css">
+<body>
+<main>
+  <pre id="results">Running…</pre>
+  <div class="board"></div>
+</main>
+<script type="module">
+import gsap from '../vendor/gsap/index.js'
+import { createFlipBoard } from '../flip.js'
+
+const results = document.querySelector('#results')
+const checks = []
+function assert(condition, message) {
+  if (!condition) throw new Error(message)
+}
+function check(name, run) {
+  run()
+  checks.push(`PASS: ${name}`)
+}
+function settle(line) {
+  for (const slot of line.flips) slot.tween?.progress(1)
+}
+function visibleText(line) {
+  return line.flips.map(slot => {
+    const panels = slot.element.children
+    assert(panels[2].textContent === panels[3].textContent, 'settled halves agree')
+    assert(gsap.getProperty(panels[2], 'rotateX') === 0, 'top flap is settled')
+    assert(gsap.getProperty(panels[1], 'rotateX') === 180, 'next bottom flap is hidden')
+    return panels[2].textContent
+  }).join('')
+}
+
+try {
+  const board = createFlipBoard({ columns: 2, sound: false })
+  const line = board.addLine({ text: 'ab', characters: 'abc' })
+  settle(line)
+  const tiles = [...line.element.children]
+
+  check('unchanged rows and tiles are reused without new animation', () => {
+    board.renderLines([{ text: 'ab', characters: 'abc' }])
+    assert(board.element.firstChild === line.element, 'row reused')
+    assert(line.flips.every((slot, i) => slot.element === tiles[i] && !slot.tween), 'tiles reused and idle')
+  })
+
+  check('only changed characters animate, including alphabet wraparound', () => {
+    board.renderLines([{ text: 'ac', characters: 'abc' }])
+    assert(!line.flips[0].tween && line.flips[1].tween, 'only second tile animates')
+    settle(line)
+    assert(visibleText(line) === 'ac', 'updated text')
+    board.renderLines([{ text: 'aa', characters: 'abc' }])
+    settle(line)
+    assert(visibleText(line) === 'aa', 'wraparound text')
+  })
+
+  check('latest request wins when flips are interrupted or delayed', () => {
+    board.renderLines([{ text: 'bc', characters: 'abc', pad: 1 }])
+    const oldMotion = line.flips.map(slot => slot.motion)
+    line.flips[0].tween.progress(0.45)
+    board.renderLines([{ text: 'ca', characters: 'abc' }])
+    assert(oldMotion.every(motion => gsap.getTweensOf(motion).length === 0), 'old tweens killed')
+    settle(line)
+    assert(visibleText(line) === 'ca', 'latest text displayed')
+  })
+
+  check('replay forces a full cycle and keeps the final message', () => {
+    board.replay()
+    assert(line.flips.every(slot => slot.tween), 'all tiles animate')
+    settle(line)
+    assert(visibleText(line) === 'ca', 'message retained')
+  })
+
+  check('style and alphabet updates preserve compatible tiles', () => {
+    board.renderLines([{ text: 'db', characters: 'abcd', color: 'red', pad: 1 }])
+    assert(line.flips.every((slot, i) => slot.element === tiles[i]), 'tiles preserved')
+    assert(line.flips.every(slot => slot.colorSet === 'red' && slot.pad === 1), 'settings updated')
+    settle(line)
+    assert(visibleText(line) === 'db', 'new alphabet displayed')
+  })
+
+  check('resizing and removing rows disposes previous slots', () => {
+    const oldSlots = [...line.flips]
+    board.replay()
+    const oldMotions = oldSlots.map(slot => slot.motion)
+    board.renderLines([{ text: 'abc', length: 3 }])
+    assert(oldSlots.every(slot => slot.destroyed && !slot.element.isConnected), 'old slots disposed')
+    assert(oldMotions.every(motion => gsap.getTweensOf(motion).length === 0), 'old animations removed')
+    const extra = board.addLine({ text: 'z' })
+    const extraMotion = extra.flips[0].motion
+    board.renderLines([{ text: 'abc', length: 3 }])
+    assert(extra.destroyed && !extra.element.isConnected, 'removed row disposed')
+    assert(gsap.getTweensOf(extraMotion).length === 0, 'removed row animation killed')
+  })
+
+  check('clear during animation is repeatable and the board remains usable', () => {
+    board.clear()
+    board.clear()
+    assert(board.element.childElementCount === 0, 'empty board')
+    const fresh = board.addLine({ text: 'ok' })
+    settle(fresh)
+    assert(visibleText(fresh) === 'ok', 'board reusable after clear')
+  })
+
+  check('repeated updates and disposal leave no live board animations', () => {
+    for (let i = 0; i < 100; i++) board.renderLines([{ text: i % 2 ? 'ab' : 'cd' }])
+    board.destroy()
+    board.destroy()
+    board.clear()
+    assert(board.element.childElementCount === 0, 'destroy emptied board')
+    const live = gsap.globalTimeline.getChildren(true, true, true).filter(animation => animation.duration() > 0)
+    assert(live.length === 0, 'no remaining timed animations')
+    let rejected = false
+    try { board.renderLines([{ text: 'no' }]) } catch { rejected = true }
+    assert(rejected, 'destroyed board rejects rendering')
+  })
+
+  board.element.remove()
+  results.textContent = checks.join('\n')
+  document.documentElement.dataset.testStatus = 'passed'
+} catch (error) {
+  results.textContent = [...checks, `FAIL: ${error.stack}`].join('\n')
+  document.documentElement.dataset.testStatus = 'failed'
+  console.error(error)
+}
+gsap.ticker.sleep()
+</script>
+</body>
+</html>

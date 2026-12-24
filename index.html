@@ -2,14 +2,17 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Incident Counter</title>
   <link rel="stylesheet" href="./flip.css" />
+  <link rel="stylesheet" href="./board_settings.css" />
 </head>
 <body>
   <div class="board"></div>
 
   <script type="module">
     import { createFlipBoard } from './flip.js'
+    import { createBoardSettings } from './board_settings.js'
 
     const board = createFlipBoard({
       boardSelector: '.board',
@@ -18,6 +21,8 @@
       perspective: 1,
       sound: true,
     })
+
+    createBoardSettings(board, { id: 'incident' })
 
     function getColorForDays(days) {
       if (days < 10) return 'hsl(0, 100%, 50%)'

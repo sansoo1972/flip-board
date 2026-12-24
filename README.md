@@ -65,10 +65,61 @@ This keeps business logic out of the engine.
 
 Because some pages use `fetch()` to load local JSON or call APIs, open the project through a local web server rather than directly as a `file://` page.
 
-### Option 1: VS Code Live Server
+### Option 1: Python launcher
+
+With Python 3.9 or newer, create a virtual environment once from the project directory:
+
+```bash
+python3 -m venv .venv
+```
+
+Activate it and start the launcher:
+
+```bash
+source .venv/bin/activate
+python local_app.py
+```
+
+On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1` instead.
+Activate the environment again in each new terminal session. Run `deactivate`
+when finished. The `.venv` directory is excluded from Git.
+
+This starts a local server at `http://127.0.0.1:8000` and opens the incident
+board in your default browser. No Python packages need to be installed.
+Press **Ctrl+C** in the terminal to stop the server.
+The launcher disables browser caching so refreshes pick up local file edits.
+Restart the launcher after changes to `local_app.py` itself.
+
+Choose another board or port, or leave the browser closed:
+
+```bash
+python local_app.py --page weather
+python local_app.py --page status --port 8080
+python local_app.py --no-browser
+```
+
+The launcher serves files relative to its own location, so you can also run it
+by its full path from another directory. It serves static files; weather still
+requires an internet connection. GSAP is served locally from `vendor/gsap`;
+fonts and normalization CSS currently use external hosts.
+It does not add automatic board refresh; that is a separate enhancement.
+
+For a wall display on another device on your local network:
+
+```bash
+python local_app.py --host 0.0.0.0 --no-browser
+```
+
+On that device, open `http://<this-computer-LAN-IP>:8000/index.html` (or the
+weather/status page). Localhost access is the default; LAN access is opt-in.
+Use this development server on a trusted local network, not as a public server.
+Run `python local_app.py --help` for all options. Existing static hosting works
+without this launcher.
+
+### Option 2: VS Code Live Server
 Open the project folder in VS Code and launch the page with **Live Server**.
 
-### Option 2: Python HTTP server
+### Option 3: Python HTTP server
 
 ```bash
 python3 -m http.server 8000
@@ -104,6 +155,36 @@ Use Live Server or a local HTTP server instead.
 
 ## Reusable board API
 
+### Board settings
+
+On the incident, weather, and status pages, open **Settings** in the upper-right
+corner to adjust the theme, tile size (18–48 px), perspective (0.5–3), and flip
+sounds. Changes apply immediately without rebuilding the board. **Test sound**
+is available when sound is enabled; **Replay board** animates the current message.
+Close the panel with its close button or Escape. Keyboard focus stays inside the
+open panel and returns to Settings when it closes.
+
+Preferences are saved separately for each board type in this browser and origin
+(the protocol, host, and port). They are not shared across browsers, devices, or
+different local-server ports. If browser storage is unavailable, controls still
+work for the current visit and the panel explains that preferences cannot be saved.
+**Reset to defaults** clears only the current board's saved preferences and
+restores its original theme, tile size, perspective, and sound setting. Incident
+and weather default to sound on; status defaults to sound off. All use a dark
+theme and 28.8 px tiles; perspective defaults to 1 (1.2 for status).
+
+The optional page-layer module `board_settings.js` exports
+`createBoardSettings(board, { id, pageTheme })`. Include `board_settings.css`
+alongside it, use a stable unique id for each board's preferences, and call the
+returned controller's `destroy()` before destroying its board. The primary panel
+also themes the page background; set `pageTheme: false` for additional boards.
+Rendering themes, tile sizes, and perspectives are scoped to their board elements.
+Board selection, weather location, and data-refresh controls are follow-up work.
+
+Settings checks are available at `http://127.0.0.1:8000/tests/settings.html`.
+
+### JavaScript API
+
 `flip.js` exports:
 
 ```js
@@ -118,6 +199,7 @@ const board = createFlipBoard({
   columns: 16,
   theme: 'dark',
   perspective: 1,
+  tileSize: 28.8,
   sound: true,
 })
 
@@ -135,6 +217,7 @@ board.renderLines([
   boardSelector: '.board',
   columns: 16,
   perspective: 1,
+  tileSize: 28.8,
   theme: 'dark',
   sound: true,
   characters: 'abcdefghijklmnopqrstuvwxyz0123456789 .,:!?-/'
@@ -147,7 +230,7 @@ board.renderLines([
 {
   text: 'example',
   alignment: 'left',   // or 'right'
-  color: 'hsl(0,0%,90%)',
+  color: 'canvasText', // follows the board theme
   pad: 0,
   length: 16,
   characters: 'abcdefghijklmnopqrstuvwxyz0123456789 .,:!?-/'
@@ -160,14 +243,32 @@ board.renderLines([
 
 A created board instance provides:
 
-- `board.renderLines(lines)` — clears and renders a full set of lines
+- `board.renderLines(lines)` — updates rows in place and animates changed characters
 - `board.addLine(line)` — appends a single line
 - `board.clear()` — clears the board
+- `board.destroy()` — clears the board and permanently disposes its animations
 - `board.replay()` — replays the current lines
 - `board.setTheme(theme)` — updates the theme
 - `board.setPerspective(value)` — updates flip perspective
+- `board.setTileSize(pixels)` — updates tile size without rebuilding tiles
 - `board.setSound(enabled)` — enables/disables sound
 - `board.testSound()` — plays a sound test
+
+Rows are matched by their position. Compatible tiles are reused, while changing
+a row's length rebuilds that row and disposes its previous tiles. Removed rows
+are disposed automatically. A new character request interrupts the old animation
+at its last completed character; the latest request wins. Unchanged characters
+continue any existing animation without restarting it. `replay()` forces every
+tile through at least one full cycle before returning to the current message.
+
+`clear()` is safe during animation and leaves the board ready for reuse.
+`destroy()` is repeatable; create a new board instance before rendering again.
+Scheduled sound cancellation is tracked separately in enhancement #5.
+
+To run the engine lifecycle checks, start the local server and open
+`http://127.0.0.1:8000/tests/flip-board.html`. The page reports checks for tile
+reuse, changed characters, wraparound, interrupted updates, replay, row removal,
+and animation disposal. It uses the local GSAP modules and needs no test packages.
 
 ---
 
@@ -217,6 +318,14 @@ Flip sound support is handled by `flip_sound.js`.
 Notes:
 - sound is optional
 - browsers typically require a user interaction before audio playback is allowed
+- after enabling sound, use **Replay board** to hear one click per completed
+  character transition, including intermediate characters and full replay cycles
+- the sound is a synthesized mechanical clack (a dry impact, hollow body, and
+  latch rebound), not a recording of a Vestaboard; Test sound uses the same sample
+- each flap takes 80 ms: the outgoing top folds, then the incoming bottom lands;
+  the impact is triggered at that landing, with the same cadence throughout
+- clicks follow animation progress instead of a capped, separately timed burst;
+  muted or hidden-page transitions do not queue sound to play later
 - use `board.testSound()` if you want to verify that audio is working
 
 ---
